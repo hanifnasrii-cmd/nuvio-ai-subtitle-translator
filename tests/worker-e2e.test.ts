@@ -302,5 +302,58 @@ describe('Nuvio Protocol, Security, Expired URLs, Encrypted Config & Full Worker
     expect(manifestRes.status).toBe(200);
     const manifest = (await manifestRes.json()) as { behaviorHints: { configurationRequired: boolean } };
     expect(manifest.behaviorHints.configurationRequired).toBe(false);
+
+    // Verify AQ.* Vertex AI Express key routes to aiplatform.googleapis.com and stateless /translated works without KV
+    const vertexSaveRes = await handleRequest(
+      new Request('https://sub.example.com/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: 'gemini', model: 'gemini-2.5-flash', apiKey: 'AQ.Ab8RN6TestVertexKey9999' }),
+      }),
+      env,
+    );
+    const vertexSaved = (await vertexSaveRes.json()) as { configId: string };
+    let seenVertexEndpoint = '';
+    const vertexFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('opensubtitles-v3.strem.io')) {
+        return new Response(
+          JSON.stringify({ subtitles: [{ id: 'v1', url: 'https://subs.example.com/v.srt', lang: 'eng' }] }),
+          { status: 200 },
+        );
+      }
+      if (url === 'https://subs.example.com/v.srt') {
+        return new Response(loadFixture('english.srt'), { status: 200 });
+      }
+      if (url.includes('aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent')) {
+        seenVertexEndpoint = url;
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          systemInstruction?: { parts?: Array<{ text?: string }> };
+          contents?: Array<{ parts?: Array<{ text?: string }> }>;
+        };
+        const out = defaultMalayMockHandler({
+          systemPrompt: body.systemInstruction?.parts?.[0]?.text ?? '',
+          userPrompt: body.contents?.[0]?.parts?.[0]?.text ?? '',
+        });
+        return new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: out }] }, finishReason: 'STOP' }] }),
+          { status: 200 },
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const subRes = await handleRequest(
+      new Request(`https://sub.example.com/c/${vertexSaved.configId}/subtitles/movie/tt0133093.json`),
+      env,
+      undefined,
+      { fetchImpl: vertexFetch },
+    );
+    const { subtitles } = (await subRes.json()) as { subtitles: Array<{ url: string }> };
+    expect(subtitles[0]!.url).toContain('/translated/v1.');
+
+    const dlRes = await handleRequest(new Request(subtitles[0]!.url), env, undefined, { fetchImpl: vertexFetch });
+    expect(dlRes.status).toBe(200);
+    expect(seenVertexEndpoint).toContain('aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=');
   });
 });

@@ -104,7 +104,7 @@ export function redactSecrets(message: string, secrets: Array<string | undefined
       clean = clean.split(s).join('[REDACTED]');
     }
   }
-  // Also redact common API key patterns (AIza..., sk-..., gho_...)
-  clean = clean.replace(/\b(sk-[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{20,}|Bearer\s+[A-Za-z0-9._-]{12,})\b/g, '[REDACTED]');
+  // Also redact common API key patterns (AIza..., AQ...., sk-..., gho_...)
+  clean = clean.replace(/\b(sk-[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{20,}|AQ\.[A-Za-z0-9._-]{16,}|Bearer\s+[A-Za-z0-9._-]{12,})\b/g, '[REDACTED]');
   return clean;
 }

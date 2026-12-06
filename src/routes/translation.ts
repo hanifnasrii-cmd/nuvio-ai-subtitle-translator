@@ -9,9 +9,9 @@ import { parseSubtitle } from '../subtitles/parser.ts';
 import { mimeTypeForFormat } from '../subtitles/serializer.ts';
 import { translateSubtitle } from '../engine/translator.ts';
 import { SecurityUrlError, validateExternalUrl } from '../security/url-validator.ts';
-import { redactSecrets, shortHash } from '../security/crypto.ts';
+import { decryptSecretJson, redactSecrets, shortHash } from '../security/crypto.ts';
 import { BadRequestError, readBoundedJson } from '../security/rate-limiter.ts';
-import { isAdminAuthorized, jsonResponse, loadConfigById } from './configuration.ts';
+import { getEncryptionSecret, isAdminAuthorized, jsonResponse, loadConfigById } from './configuration.ts';
 
 export async function executeTranslationJob(params: {
   descriptor: TranslationJobDescriptor;
@@ -66,11 +66,43 @@ export async function handleGetTranslatedSubtitle(params: {
 }): Promise<Response> {
   const { request, env, cache, usage, jobId, fetchImpl } = params;
 
-  if (!/^[a-f0-9A-Za-z_-]{8,64}$/.test(jobId)) {
+  const isStatelessToken = /^v1\.[A-Za-z0-9._-]{16,3200}$/.test(jobId);
+  if (!isStatelessToken && !/^[a-f0-9A-Za-z_-]{8,64}$/.test(jobId)) {
     return jsonResponse({ error: 'Invalid translation job identifier' }, 400);
   }
 
-  const descriptor = await cache.getJobDescriptor(jobId);
+  let descriptor: TranslationJobDescriptor | null = null;
+  if (isStatelessToken) {
+    try {
+      const tokenPayload = await decryptSecretJson<{
+        u: string;
+        p: string;
+        s: string;
+        t: string;
+        f: SubtitleFormat;
+        v: string;
+        m: string;
+        c?: string;
+      }>(jobId, getEncryptionSecret(env));
+      descriptor = {
+        jobId: await shortHash(jobId, 24),
+        sourceUrl: tokenPayload.u,
+        provider: tokenPayload.p,
+        sourceLang: tokenPayload.s,
+        targetLanguage: tokenPayload.t,
+        format: tokenPayload.f,
+        videoId: tokenPayload.v,
+        mediaType: tokenPayload.m,
+        configId: tokenPayload.c,
+        createdAt: Date.now(),
+      };
+    } catch {
+      return jsonResponse({ error: 'Invalid or tampered translation token.' }, 400);
+    }
+  } else {
+    descriptor = await cache.getJobDescriptor(jobId);
+  }
+
   if (!descriptor) {
     return jsonResponse(
       { error: 'Translation job expired or not found. Re-open subtitle list in Nuvio to refresh.' },

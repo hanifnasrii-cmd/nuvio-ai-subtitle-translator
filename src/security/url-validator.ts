@@ -205,7 +205,7 @@ export async function safeFetchBytes(
   rawUrl: string,
   options: SafeFetchOptions = {},
 ): Promise<SafeFetchResponse> {
-  const fetchFn = options.fetchImpl ?? fetch;
+  const customFetch = options.fetchImpl;
   const timeoutMs = options.timeoutMs ?? 12_000;
   const maxBytes = options.maxBytes ?? MAX_SUBTITLE_BYTES;
   const maxRedirects = options.maxRedirects ?? MAX_REDIRECTS;
@@ -226,13 +226,14 @@ export async function safeFetchBytes(
 
     let response: Response;
     try {
-      response = await fetchFn(check.url.toString(), {
+      const init: RequestInit = {
         method: options.method ?? 'GET',
         headers: options.headers,
         body: options.body,
         redirect: 'manual',
         signal: controller.signal,
-      });
+      };
+      response = await (customFetch ? customFetch(check.url.toString(), init) : globalThis.fetch(check.url.toString(), init));
     } catch (err) {
       clearTimeout(timer);
       if (err instanceof Error && err.name === 'AbortError') {

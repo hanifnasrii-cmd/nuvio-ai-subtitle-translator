@@ -11,6 +11,7 @@ import { estimateTokenCount } from './openai-compatible.ts';
 import { redactSecrets } from '../security/crypto.ts';
 
 const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
+const VERTEX_EXPRESS_BASE_URL = 'https://aiplatform.googleapis.com/v1/publishers/google';
 
 interface GeminiResponse {
   candidates?: Array<{
@@ -46,13 +47,16 @@ export class GeminiProvider implements AIProvider {
   readonly model: string;
   private readonly apiKey: string;
   private readonly baseUrl: string;
-  private readonly fetchImpl: typeof fetch;
+  private readonly isVertexExpressKey: boolean;
+  private readonly customFetch?: typeof fetch;
 
-  constructor(config: ProviderConfig, fetchImpl: typeof fetch = fetch) {
+  constructor(config: ProviderConfig, fetchImpl?: typeof fetch) {
     this.apiKey = config.apiKey;
     this.model = config.model || 'gemini-2.5-flash';
-    this.baseUrl = (config.baseUrl || DEFAULT_GEMINI_BASE_URL).replace(/\/+$/, '');
-    this.fetchImpl = fetchImpl;
+    this.isVertexExpressKey = this.apiKey.startsWith('AQ.');
+    const defaultBase = this.isVertexExpressKey ? VERTEX_EXPRESS_BASE_URL : DEFAULT_GEMINI_BASE_URL;
+    this.baseUrl = (config.baseUrl || defaultBase).replace(/\/+$/, '');
+    this.customFetch = fetchImpl;
   }
 
   async complete(request: LLMCompletionRequest): Promise<LLMCompletionResponse> {
@@ -66,7 +70,15 @@ export class GeminiProvider implements AIProvider {
 
     const startedAt = Date.now();
     const modelPath = this.model.startsWith('models/') ? this.model : `models/${this.model}`;
-    const endpoint = `${this.baseUrl}/${modelPath}:generateContent`;
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    let endpoint = `${this.baseUrl}/${modelPath}:generateContent`;
+    if (this.isVertexExpressKey) {
+      endpoint = `${endpoint}?key=${encodeURIComponent(this.apiKey)}`;
+    } else {
+      headers['x-goog-api-key'] = this.apiKey;
+    }
 
     const generationConfig: Record<string, unknown> = {
       temperature: request.temperature ?? 0.25,
@@ -94,15 +106,15 @@ export class GeminiProvider implements AIProvider {
 
     let response: Response;
     try {
-      response = await this.fetchImpl(endpoint, {
+      const init: RequestInit = {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': this.apiKey,
-        },
+        headers,
         body: JSON.stringify(payload),
         signal: request.signal,
-      });
+      };
+      // Invoke globalThis.fetch unbound so Cloudflare Workers workerd never throws Illegal invocation
+      const fn = this.customFetch;
+      response = await (fn ? fn(endpoint, init) : globalThis.fetch(endpoint, init));
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Network error';
       throw new ProviderError(redactSecrets(`Gemini request failed: ${msg}`, [this.apiKey]), {

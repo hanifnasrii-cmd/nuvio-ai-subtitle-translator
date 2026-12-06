@@ -8,7 +8,7 @@ import {
 import { GeminiProvider } from './gemini.ts';
 import { OpenAICompatibleProvider } from './openai-compatible.ts';
 
-export function createAIProvider(config: ProviderConfig, fetchImpl: typeof fetch = fetch): AIProvider {
+export function createAIProvider(config: ProviderConfig, fetchImpl?: typeof fetch): AIProvider {
   switch (config.kind) {
     case 'gemini':
       return new GeminiProvider(config, fetchImpl);

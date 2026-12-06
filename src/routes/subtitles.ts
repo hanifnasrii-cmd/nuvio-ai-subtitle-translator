@@ -2,8 +2,8 @@ import type { Env, NuvioSubtitleItem, TranslationJobDescriptor } from '../types.
 import type { CacheManager } from '../cache/cache-manager.ts';
 import type { UsageMonitor } from '../monitoring/usage.ts';
 import { discoverSubtitles, type SubtitleQuery } from '../providers/subtitle-sources.ts';
-import { shortHash } from '../security/crypto.ts';
-import { jsonResponse, loadConfigById } from './configuration.ts';
+import { encryptSecretJson, shortHash } from '../security/crypto.ts';
+import { getEncryptionSecret, jsonResponse, loadConfigById } from './configuration.ts';
 import { executeTranslationJob } from './translation.ts';
 
 function parseExtraSegment(rawExtra?: string): {
@@ -139,10 +139,26 @@ export async function handleSubtitlesRequest(params: SubtitlesRouteParams): Prom
       firstUncachedDescriptor = descriptor;
     }
 
+    const urlJobToken = env.SUBTITLE_CACHE
+      ? jobId
+      : await encryptSecretJson(
+          {
+            u: candidate.url,
+            p: candidate.provider,
+            s: candidate.sourceLang,
+            t: config.targetLanguage,
+            f: candidate.format,
+            v: decodedVideoId,
+            m: query.type,
+            c: configId,
+          },
+          getEncryptionSecret(env),
+        );
+
     const ext = candidate.format;
     subtitles.push({
       id: `nuvio-ai-ms-${jobId.slice(0, 12)}`,
-      url: `${origin}/translated/${jobId}.${ext}`,
+      url: `${origin}/translated/${urlJobToken}.${ext}`,
       lang: config.targetLanguage || 'msa',
       label: formatTrackLabel({
         provider: candidate.provider,

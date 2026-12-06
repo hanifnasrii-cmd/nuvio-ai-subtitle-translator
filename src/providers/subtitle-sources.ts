@@ -114,7 +114,7 @@ async function queryStremioCompatibleAddon(
   manifestOrBaseUrl: string,
   providerLabel: string,
   query: SubtitleQuery,
-  fetchImpl: typeof fetch,
+  fetchImpl: typeof fetch | undefined,
   timeoutMs: number,
 ): Promise<SubtitleCandidate[]> {
   const cleanBase = manifestOrBaseUrl
@@ -197,7 +197,7 @@ async function queryStremioCompatibleAddon(
 async function querySubDl(
   apiKey: string,
   query: SubtitleQuery,
-  fetchImpl: typeof fetch,
+  fetchImpl: typeof fetch | undefined,
   timeoutMs: number,
 ): Promise<SubtitleCandidate[]> {
   const parsed = parseVideoId(query.videoId);
@@ -263,7 +263,7 @@ async function querySubDl(
  */
 async function queryPodnapisi(
   query: SubtitleQuery,
-  fetchImpl: typeof fetch,
+  fetchImpl: typeof fetch | undefined,
   timeoutMs: number,
 ): Promise<SubtitleCandidate[]> {
   const parsed = parseVideoId(query.videoId);
@@ -322,7 +322,7 @@ async function queryPodnapisi(
 async function querySubSource(
   apiKey: string,
   query: SubtitleQuery,
-  fetchImpl: typeof fetch,
+  fetchImpl: typeof fetch | undefined,
   timeoutMs: number,
 ): Promise<SubtitleCandidate[]> {
   const parsed = parseVideoId(query.videoId);
@@ -377,7 +377,7 @@ export async function discoverSubtitles(
   config: AddonConfig,
   options?: { fetchImpl?: typeof fetch; timeoutMs?: number; maxCandidates?: number },
 ): Promise<SubtitleCandidate[]> {
-  const fetchImpl = options?.fetchImpl ?? fetch;
+  const fetchImpl = options?.fetchImpl;
   const timeoutMs = options?.timeoutMs ?? 4_800;
   const maxCandidates = options?.maxCandidates ?? 8;
 

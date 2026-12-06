@@ -30,7 +30,7 @@ function parsePositiveInt(val: string | number | undefined, fallback: number, mi
   return Math.max(min, Math.min(max, n));
 }
 
-function getEncryptionSecret(env: Env): string {
+export function getEncryptionSecret(env: Env): string {
   // Prefer dedicated CONFIG_ENCRYPTION_SECRET; fall back cleanly to ADMIN_API_TOKEN or deterministic instance key
   return env.CONFIG_ENCRYPTION_SECRET || env.ADMIN_API_TOKEN || 'nuvio-ai-sub-default-instance-key-set-secret-in-prod';
 }
@@ -61,8 +61,8 @@ export function buildDefaultConfig(env: Env): AddonConfig {
     fallbackProvider,
     targetLanguage: env.DEFAULT_TARGET_LANGUAGE || 'msa',
     quality,
-    maxConcurrency: parsePositiveInt(env.DEFAULT_MAX_CONCURRENCY, 3, 1, 8),
-    chunkSize: parsePositiveInt(env.DEFAULT_CHUNK_SIZE, 35, 10, 80),
+    maxConcurrency: parsePositiveInt(env.DEFAULT_MAX_CONCURRENCY, 5, 1, 8),
+    chunkSize: parsePositiveInt(env.DEFAULT_CHUNK_SIZE, 60, 10, 100),
     contextWindow: parsePositiveInt(env.DEFAULT_CONTEXT_WINDOW, 4, 0, 10),
     retryPolicy: { ...DEFAULT_RETRY_POLICY },
     enableBackgroundPrewarm: env.ENABLE_BACKGROUND_PREWARM !== 'false',
@@ -339,7 +339,7 @@ export async function handlePostConfig(request: Request, env: Env): Promise<Resp
 export async function handleTestProvider(
   request: Request,
   env: Env,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl?: typeof fetch,
 ): Promise<Response> {
   const body = await readBoundedJson<{
     configId?: string;

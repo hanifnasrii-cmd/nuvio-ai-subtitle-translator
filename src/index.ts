@@ -149,7 +149,7 @@ export async function handleRequest(
     }
 
     // Translated subtitle delivery: GET /translated/{jobId}.{srt|vtt|ass|ssa}
-    const translatedMatch = path.match(/^\/translated\/([A-Za-z0-9_-]+)\.(srt|vtt|ass|ssa)$/i);
+    const translatedMatch = path.match(/^\/translated\/([A-Za-z0-9._-]+)\.(srt|vtt|ass|ssa)$/i);
     if (method === 'GET' && translatedMatch) {
       const [, jobId, ext] = translatedMatch;
       return handleGetTranslatedSubtitle({

@@ -33,13 +33,13 @@ export class OpenAICompatibleProvider implements AIProvider {
   readonly model: string;
   private readonly apiKey: string;
   private readonly baseUrl: string;
-  private readonly fetchImpl: typeof fetch;
+  private readonly customFetch?: typeof fetch;
 
-  constructor(config: ProviderConfig, fetchImpl: typeof fetch = fetch) {
+  constructor(config: ProviderConfig, fetchImpl?: typeof fetch) {
     this.apiKey = config.apiKey;
     this.model = config.model || 'gpt-4o-mini';
     this.baseUrl = (config.baseUrl || DEFAULT_OPENAI_BASE_URL).replace(/\/+$/, '');
-    this.fetchImpl = fetchImpl;
+    this.customFetch = fetchImpl;
   }
 
   async complete(request: LLMCompletionRequest): Promise<LLMCompletionResponse> {
@@ -75,7 +75,7 @@ export class OpenAICompatibleProvider implements AIProvider {
 
     let response: Response;
     try {
-      response = await this.fetchImpl(endpoint, {
+      const init: RequestInit = {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -83,7 +83,9 @@ export class OpenAICompatibleProvider implements AIProvider {
         },
         body: JSON.stringify(body),
         signal: request.signal,
-      });
+      };
+      const fn = this.customFetch;
+      response = await (fn ? fn(endpoint, init) : globalThis.fetch(endpoint, init));
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Network error';
       throw new ProviderError(redactSecrets(`OpenAI-compatible request failed: ${msg}`, [this.apiKey]), {
