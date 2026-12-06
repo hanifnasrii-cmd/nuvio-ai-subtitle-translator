@@ -1,0 +1,43 @@
+name = "nuvio-ai-subtitle-translator"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+workers_dev = true
+
+[observability]
+enabled = true
+
+# Optional persistent KV cache (recommended for 30-day translation reuse & usage telemetry):
+# In Cloudflare Dashboard -> Workers & Pages -> nuvio-ai-subtitle-translator -> Settings -> Bindings -> Add KV Namespace
+# Bind variable name: SUBTITLE_CACHE
+# Or via CLI: npx wrangler kv namespace create SUBTITLE_CACHE
+# [[kv_namespaces]]
+# binding = "SUBTITLE_CACHE"
+# id = "<your-kv-namespace-id>"
+
+# Optional R2 bucket for large subtitle files (>256KB) and long-term archival:
+#   npx wrangler r2 bucket create nuvio-subtitle-artifacts
+# [[r2_buckets]]
+# binding = "SUBTITLE_BUCKET"
+# bucket_name = "nuvio-subtitle-artifacts"
+
+[vars]
+ADDON_VERSION = "1.0.0"
+DEFAULT_TARGET_LANGUAGE = "msa"
+DEFAULT_AI_PROVIDER = "gemini"
+DEFAULT_AI_MODEL = "gemini-2.5-flash"
+DEFAULT_QUALITY = "balanced"
+DEFAULT_CHUNK_SIZE = "35"
+DEFAULT_CONTEXT_WINDOW = "4"
+DEFAULT_MAX_CONCURRENCY = "3"
+CACHE_TTL_SECONDS = "2592000"
+ENABLE_BACKGROUND_PREWARM = "true"
+OPENSUBTITLES_V3_ENABLED = "true"
+
+# Set sensitive secrets via Wrangler (NEVER commit secrets here):
+#   npx wrangler secret put AI_API_KEY
+#   npx wrangler secret put FALLBACK_AI_API_KEY
+#   npx wrangler secret put CONFIG_ENCRYPTION_SECRET
+#   npx wrangler secret put ADMIN_API_TOKEN
+#   npx wrangler secret put OPENSUBTITLES_API_KEY
+#   npx wrangler secret put SUBDL_API_KEY
+#   npx wrangler secret put SUBSOURCE_API_KEY

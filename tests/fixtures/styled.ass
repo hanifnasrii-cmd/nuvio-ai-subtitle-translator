@@ -1,0 +1,15 @@
+[Script Info]
+Title: Midnight Express Episode 1
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,20,20,20,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Comment: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Opening scene note
+Dialogue: 0,0:00:01.50,0:00:04.80,Default,Haris,0,0,0,,{\an8}{\i1}Hold on, don't move a muscle!{\i0}
+Dialogue: 0,0:00:05.10,0:00:09.00,Default,Captain,0,0,0,,Listen carefully, Haris, this is not a drill.\NMove out immediately!

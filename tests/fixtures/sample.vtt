@@ -1,0 +1,18 @@
+WEBVTT - Demo Episode
+
+STYLE
+::cue(.narrator) {
+  color: #38bdf8;
+}
+
+NOTE
+Original timing cue metadata should be preserved.
+
+intro-1
+00:00:01.000 --> 00:00:04.250 align:start position:10% line:85%
+<v Maya><i>Wait a second,</i> did you just hear that?</v>
+
+intro-2
+00:00:04.750 --> 00:00:08.100 align:center
+- Calm down, it's just the wind.
+- No, someone is definitely upstairs!
