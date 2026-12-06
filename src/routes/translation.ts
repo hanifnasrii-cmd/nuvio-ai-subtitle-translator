@@ -16,12 +16,14 @@ import { getEncryptionSecret, isAdminAuthorized, jsonResponse, loadConfigById } 
 export async function executeTranslationJob(params: {
   descriptor: TranslationJobDescriptor;
   env: Env;
+  ctx?: ExecutionContext;
   cache: CacheManager;
   usage: UsageMonitor;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
+  progressive?: boolean;
 }): Promise<TranslationResult> {
-  const { descriptor, env, cache, usage, fetchImpl, signal } = params;
+  const { descriptor, env, ctx, cache, usage, fetchImpl, signal } = params;
   const config = await loadConfigById(env, descriptor.configId);
 
   const downloaded = await downloadUpstreamSubtitle(descriptor.sourceUrl, {
@@ -48,24 +50,33 @@ export async function executeTranslationJob(params: {
     fetchImpl,
     aiBinding: env.AI,
     signal,
+    progressive:
+      params.progressive && ctx
+        ? {
+            enabled: true,
+            onBackgroundTask: (p) => ctx.waitUntil(p),
+          }
+        : undefined,
   });
 }
 
 /**
  * Handles GET /translated/{jobId}.{srt|vtt|ass|ssa}
- * Serves complete validated Bahasa Melayu subtitles directly to Nuvio's player.
- * Never accepts arbitrary unverified URLs — only signed server-side job descriptors.
+ * Serves validated Bahasa Melayu subtitles directly to Nuvio's player.
+ * Uses progressive fast-start on uncached multi-chunk films so Malay appears in seconds
+ * while remaining chunks finish translating in the background via ctx.waitUntil.
  */
 export async function handleGetTranslatedSubtitle(params: {
   request: Request;
   env: Env;
+  ctx?: ExecutionContext;
   cache: CacheManager;
   usage: UsageMonitor;
   jobId: string;
   requestedExt: SubtitleFormat;
   fetchImpl?: typeof fetch;
 }): Promise<Response> {
-  const { request, env, cache, usage, jobId, fetchImpl } = params;
+  const { request, env, ctx, cache, usage, jobId, fetchImpl } = params;
 
   const isStatelessToken = /^v1\.[A-Za-z0-9._-]{16,3200}$/.test(jobId);
   if (!isStatelessToken && !/^[a-f0-9A-Za-z_-]{8,64}$/.test(jobId)) {
@@ -117,19 +128,24 @@ export async function handleGetTranslatedSubtitle(params: {
     const result = await executeTranslationJob({
       descriptor,
       env,
+      ctx,
       cache,
       usage,
       fetchImpl,
       signal: request.signal,
+      progressive: Boolean(ctx),
     });
 
     const contentType = mimeTypeForFormat(result.format);
+    const cacheHeader =
+      result.status === 'partially-completed' ? 'no-store' : 'public, max-age=86400';
+
     return new Response(result.content, {
       status: 200,
       headers: {
         'Content-Type': contentType,
         'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'public, max-age=86400',
+        'Cache-Control': cacheHeader,
         'X-Translation-Status': result.status,
         'X-Source-Language': result.detectedSourceLanguage,
         'X-Target-Language': descriptor.targetLanguage,

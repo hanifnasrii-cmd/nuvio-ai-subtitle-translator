@@ -70,6 +70,15 @@ export interface TranslateSubtitleParams {
   fetchImpl?: typeof fetch;
   aiBinding?: unknown;
   signal?: AbortSignal;
+  /**
+   * When set (e.g. during live Nuvio playback with Cloudflare ExecutionContext),
+   * immediately translates the first batch so Malay subtitles appear within seconds,
+   * and continues translating all remaining chunks to completion in the background.
+   */
+  progressive?: {
+    enabled: boolean;
+    onBackgroundTask: (promise: Promise<unknown>) => void;
+  };
 }
 
 /**
@@ -78,6 +87,7 @@ export interface TranslateSubtitleParams {
  * - Concurrent request deduplication
  * - Persistent character & context profile
  * - Overlapping contextual chunks with bounded concurrency & early-cue prioritization
+ * - Progressive fast-start (translate opening cues first, finish full movie in background)
  * - Checkpoint persistence & resume on interruption
  * - Second-pass quality review & strict structural validation
  */
@@ -103,7 +113,7 @@ export async function translateSubtitle(params: TranslateSubtitleParams): Promis
     quality: config.quality,
   });
 
-  // 1. Check persistent cache first
+  // 1. Check persistent cache first (100% complete movie/episode)
   const cached = await cache.getTranslation(cacheKey);
   if (cached) {
     await usage.recordTranslationEvent({ status: 'cache-hit' });
@@ -137,15 +147,31 @@ export async function translateSubtitle(params: TranslateSubtitleParams): Promis
     };
   }
 
-  // 2. Request deduplication for concurrent requests on identical subtitle
+  if (config.provider !== 'cloudflare-ai' && !config.apiKey) {
+    throw new Error('AI provider API key is not configured. Open /configure to add your API key.');
+  }
+
+  const chunks = createContextualChunks(parsed.cues, config.chunkSize, config.contextWindow);
+
+  // 2. Progressive Fast-Start for multi-chunk files during live playback:
+  //    Translate chunk 0 immediately (~2-4s) + merge any already-completed checkpoints,
+  //    return a valid playable subtitle right away, and finish remaining chunks in background!
+  if (params.progressive?.enabled && chunks.length > 1) {
+    return runProgressiveFastStart({
+      ...params,
+      cacheKey,
+      chunks,
+      detectedHint,
+      startedAt,
+      onBackgroundTask: params.progressive.onBackgroundTask,
+    });
+  }
+
+  // 3. Request deduplication for concurrent requests on identical subtitle
   const existingInflight = inflightByCacheKey.get(cacheKey);
   if (existingInflight) {
     await usage.recordTranslationEvent({ status: 'in-progress' });
     return existingInflight;
-  }
-
-  if (config.provider !== 'cloudflare-ai' && !config.apiKey) {
-    throw new Error('AI provider API key is not configured. Open /configure to add your API key.');
   }
 
   const workPromise = runTranslationPipeline({
@@ -160,6 +186,166 @@ export async function translateSubtitle(params: TranslateSubtitleParams): Promis
   } finally {
     inflightByCacheKey.delete(cacheKey);
   }
+}
+
+async function runProgressiveFastStart(
+  params: TranslateSubtitleParams & {
+    cacheKey: string;
+    chunks: ChunkSlice[];
+    detectedHint: string;
+    startedAt: number;
+    onBackgroundTask: (promise: Promise<unknown>) => void;
+  },
+): Promise<TranslationResult> {
+  const { parsed, config, cache, usage, cacheKey, chunks, detectedHint, startedAt } = params;
+
+  const providerRouter =
+    params.providerRouter ??
+    ResilientProviderRouter.fromConfig(config, {
+      fetchImpl: params.fetchImpl,
+      aiBinding: params.aiBinding,
+    });
+
+  // Collect all already-completed chunk checkpoints (if background job is already midway)
+  const translatedByCue = new Map<number, string>();
+  let completedChunksCount = 0;
+
+  const checkpoints = await Promise.all(
+    chunks.map((c) => cache.getChunkCheckpoint(cacheKey, c.chunkIndex)),
+  );
+  for (let i = 0; i < chunks.length; i++) {
+    const ckpt = checkpoints[i];
+    if (ckpt && Object.keys(ckpt).length === chunks[i]!.targetCues.length) {
+      completedChunksCount++;
+      for (const [k, v] of Object.entries(ckpt)) {
+        translatedByCue.set(Number(k), v);
+      }
+    }
+  }
+
+  // If chunk 0 isn't translated yet, translate chunk 0 immediately (~2-4s) so subtitles appear right away!
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let providerUsed = config.provider;
+  let modelUsed = config.model;
+
+  if (!checkpoints[0] || Object.keys(checkpoints[0]).length !== chunks[0]!.targetCues.length) {
+    const quickProfile: ContextProfile =
+      (await cache.getContextProfile(params.mediaId)) ?? {
+        mediaId: params.mediaId,
+        detectedSourceLanguage: detectedHint,
+        detectedSourceLanguageName: detectSourceLanguageHeuristic(parsed.cues).name,
+        genreTone: 'Natural cinematic dialogue',
+        summary: 'Progressive subtitle localization starting from opening scene.',
+        characters: [],
+        glossary: {},
+        createdAt: new Date().toISOString(),
+      };
+
+    const systemPrompt = buildLocalizationSystemPrompt(config.targetLanguage, parsed.format, quickProfile);
+    const chunk0 = chunks[0]!;
+    const userPrompt = buildChunkTranslationUserPrompt({
+      previousContext: chunk0.previousContext,
+      targetCues: chunk0.targetCues,
+      followingContext: chunk0.followingContext,
+    });
+
+    const response = await providerRouter.complete({
+      systemPrompt,
+      userPrompt,
+      temperature: 0.25,
+      maxOutputTokens: Math.min(12000, Math.max(2000, chunk0.targetCues.length * 120)),
+      jsonMode: true,
+      signal: params.signal,
+    });
+
+    providerUsed = response.provider;
+    modelUsed = response.model;
+    promptTokens += response.promptTokens;
+    completionTokens += response.completionTokens;
+
+    const parsedJson = extractJsonPayload<ChunkTranslationPayload>(response.text);
+    const chunk0Checkpoint: Record<string, string> = {};
+    for (const entry of parsedJson.translations ?? []) {
+      const id = Number(entry.id);
+      if (Number.isInteger(id) && typeof entry.text === 'string' && entry.text.trim().length > 0) {
+        translatedByCue.set(id, entry.text);
+        chunk0Checkpoint[String(id)] = entry.text;
+      }
+    }
+
+    if (Object.keys(chunk0Checkpoint).length === chunk0.targetCues.length) {
+      await cache.putChunkCheckpoint(cacheKey, 0, chunk0Checkpoint);
+      completedChunksCount++;
+    }
+  }
+
+  // Trigger full background completion for ALL remaining chunks until the end of the movie
+  if (!inflightByCacheKey.has(cacheKey)) {
+    const bgPromise = runTranslationPipeline({
+      ...params,
+      signal: undefined, // Never cancel background continuation when initial HTTP response finishes
+      cacheKey,
+      startedAt,
+    }).catch(() => {
+      // Errors recorded inside job state by runTranslationPipeline
+    });
+    inflightByCacheKey.set(cacheKey, bgPromise as Promise<TranslationResult>);
+    params.onBackgroundTask(
+      bgPromise.finally(() => {
+        inflightByCacheKey.delete(cacheKey);
+      }),
+    );
+  }
+
+  // Assemble immediately playable subtitle: translated Malay cues so far + original fallback for pending tail
+  const mergedCues: SubtitleCue[] = parsed.cues.map((srcCue) => ({
+    ...srcCue,
+    text: translatedByCue.get(srcCue.index) ?? srcCue.text,
+  }));
+
+  const serialized = serializeSubtitle(parsed, mergedCues);
+  const isComplete = completedChunksCount >= chunks.length;
+  const status = isComplete ? 'new-translation' : 'partially-completed';
+  const estimatedCostUsd = estimateCostUsd(modelUsed, promptTokens, completionTokens);
+
+  await cache.putJobState({
+    jobId: params.jobId,
+    status,
+    totalChunks: chunks.length,
+    completedChunks: completedChunksCount,
+    cacheKey,
+    detectedSourceLanguage: detectedHint,
+    providerUsed,
+    modelUsed,
+    reviewedChunks: 0,
+    updatedAt: Date.now(),
+  });
+
+  await usage.recordTranslationEvent({
+    status,
+    promptTokens,
+    completionTokens,
+    estimatedCostUsd,
+    providerKey: `${providerUsed}:${modelUsed}`,
+  });
+
+  return {
+    content: serialized,
+    format: parsed.format,
+    status,
+    cacheKey,
+    detectedSourceLanguage: detectedHint,
+    cueCount: mergedCues.length,
+    chunksProcessed: completedChunksCount,
+    chunksReviewed: 0,
+    providerUsed,
+    modelUsed,
+    promptTokens,
+    completionTokens,
+    estimatedCostUsd,
+    durationMs: Date.now() - startedAt,
+  };
 }
 
 async function runTranslationPipeline(

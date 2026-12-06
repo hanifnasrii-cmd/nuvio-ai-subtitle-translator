@@ -393,4 +393,74 @@ describe('AI Translation Engine: context, Malaysian localization, caching, concu
     // Call 1 = chunk 0 (succeeded), Call 2 = chunk 1 (failed), Call 3 = chunk 1 (resumed!)
     expect(chunkTranslationCalls).toBe(3);
   });
+
+  it('Progressive fast-start translates opening cues immediately and finishes remaining movie chunks in background', async () => {
+    const { env } = createTestEnv({
+      DEFAULT_CHUNK_SIZE: '30',
+      DEFAULT_MAX_CONCURRENCY: '3',
+    });
+    const cache = new CacheManager(env.SUBTITLE_CACHE!);
+    const usage = new UsageMonitor(env.SUBTITLE_CACHE!);
+    const config = buildDefaultConfig(env);
+
+    const srt =
+      Array.from({ length: 90 }, (_, i) => {
+        const idx = i + 1;
+        const s = String(idx % 60).padStart(2, '0');
+        const m = String(Math.floor(idx / 60)).padStart(2, '0');
+        return `${idx}\n00:${m}:${s},000 --> 00:${m}:${s},900\nEnglish line ${idx}.`;
+      }).join('\n\n') + '\n';
+
+    const parsed = parseSubtitle(srt);
+    const hash = await shortHash(srt, 32);
+    const mockProvider = new MockMalayAIProvider();
+    const router = new ResilientProviderRouter(mockProvider, { retryPolicy: config.retryPolicy });
+
+    const bgTasks: Array<Promise<unknown>> = [];
+
+    // 1. Immediate first response returns opening 30 cues in Bahasa Melayu right away
+    const first = await translateSubtitle({
+      jobId: 'job-prog-1',
+      mediaId: 'tt8888888',
+      sourceContentHash: hash,
+      parsed,
+      config,
+      cache,
+      usage,
+      providerRouter: router,
+      progressive: {
+        enabled: true,
+        onBackgroundTask: (p) => bgTasks.push(p),
+      },
+    });
+
+    expect(first.status).toBe('partially-completed');
+    expect(first.cueCount).toBe(90);
+    expect(first.content).toContain('Dialog Bahasa Melayu semula jadi untuk baris 1.');
+    expect(first.content).toContain('Dialog Bahasa Melayu semula jadi untuk baris 30.');
+    expect(bgTasks).toHaveLength(1);
+
+    // 2. Wait for background continuation to finish translating all 90 cues
+    await Promise.all(bgTasks);
+
+    // 3. Subsequent request returns 100% complete Bahasa Melayu movie from cache
+    const second = await translateSubtitle({
+      jobId: 'job-prog-2',
+      mediaId: 'tt8888888',
+      sourceContentHash: hash,
+      parsed,
+      config,
+      cache,
+      usage,
+      providerRouter: router,
+      progressive: {
+        enabled: true,
+        onBackgroundTask: (p) => bgTasks.push(p),
+      },
+    });
+
+    expect(second.status).toBe('cache-hit');
+    expect(second.content).toContain('Dialog Bahasa Melayu semula jadi untuk baris 90.');
+    expect(second.content).not.toContain('English line 90.');
+  });
 });

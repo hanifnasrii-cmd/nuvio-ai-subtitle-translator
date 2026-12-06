@@ -89,6 +89,10 @@ export class GeminiProvider implements AIProvider {
     if (request.jsonMode) {
       generationConfig.responseMimeType = 'application/json';
     }
+    // Disable reasoning overhead on Gemini 2.5 Flash so subtitle batches return in 2-3s without truncating JSON
+    if (/gemini-2\.5-flash/i.test(this.model)) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
 
     const payload = {
       systemInstruction: {

@@ -155,6 +155,7 @@ export async function handleRequest(
       return handleGetTranslatedSubtitle({
         request,
         env,
+        ctx,
         cache,
         usage,
         jobId: jobId!,
