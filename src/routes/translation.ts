@@ -46,6 +46,7 @@ export async function executeTranslationJob(params: {
     cache,
     usage,
     fetchImpl,
+    aiBinding: env.AI,
     signal,
   });
 }
@@ -261,6 +262,7 @@ export async function handleDirectTranslate(params: {
     cache,
     usage,
     fetchImpl,
+    aiBinding: env.AI,
     signal: request.signal,
   });
 

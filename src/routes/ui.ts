@@ -398,15 +398,16 @@ export function renderConfigurePage(configId?: string): Response {
           <div class="field">
             <label for="provider">Primary Provider</label>
             <select id="provider" name="provider">
-              <option value="gemini">Google Gemini API</option>
-              <option value="openai-compatible">OpenAI-Compatible API (OpenAI / OpenRouter / Groq / DeepSeek)</option>
+              <option value="cloudflare-ai">Cloudflare Workers AI (100% FREE · No API Key Needed)</option>
+              <option value="gemini">Google Gemini API (Free AI Studio AIza... key)</option>
+              <option value="openai-compatible">OpenAI-Compatible (GitHub Models / Groq / OpenRouter / OpenAI)</option>
             </select>
           </div>
 
           <div class="field">
             <label for="model">Model</label>
-            <input id="model" name="model" type="text" placeholder="gemini-2.5-flash" required />
-            <span class="hint">Recommended: gemini-2.5-flash, gemini-2.5-pro, gpt-4o-mini, gpt-4.1-mini</span>
+            <input id="model" name="model" type="text" placeholder="@cf/meta/llama-3.1-8b-instruct" required />
+            <span class="hint">Free built-in: @cf/meta/llama-3.1-8b-instruct · Gemini: gemini-2.5-flash · GitHub: openai/gpt-4o-mini</span>
           </div>
         </div>
 
@@ -708,10 +709,12 @@ export function renderConfigurePage(configId?: string): Response {
 
       $('provider').addEventListener('change', () => {
         const p = $('provider').value;
-        if (p === 'gemini' && (!$('model').value || $('model').value.startsWith('gpt-'))) {
+        if (p === 'cloudflare-ai') {
+          $('model').value = '@cf/meta/llama-3.1-8b-instruct';
+        } else if (p === 'gemini') {
           $('model').value = 'gemini-2.5-flash';
-        } else if (p === 'openai-compatible' && (!$('model').value || $('model').value.startsWith('gemini-'))) {
-          $('model').value = 'gpt-4o-mini';
+        } else if (p === 'openai-compatible') {
+          $('model').value = 'openai/gpt-4o-mini';
         }
       });
 

@@ -1,6 +1,6 @@
 export type SubtitleFormat = 'srt' | 'vtt' | 'ass' | 'ssa';
 
-export type AIProviderKind = 'gemini' | 'openai-compatible';
+export type AIProviderKind = 'cloudflare-ai' | 'gemini' | 'openai-compatible';
 
 export type TranslationQuality = 'fast' | 'balanced' | 'premium';
 
@@ -12,6 +12,7 @@ export type TranslationStatus =
   | 'failed';
 
 export interface Env {
+  AI?: unknown;
   SUBTITLE_CACHE?: KVNamespace;
   SUBTITLE_BUCKET?: R2Bucket;
 

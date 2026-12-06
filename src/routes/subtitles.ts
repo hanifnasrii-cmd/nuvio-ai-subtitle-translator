@@ -174,7 +174,7 @@ export async function handleSubtitlesRequest(params: SubtitlesRouteParams): Prom
   if (
     ctx &&
     config.enableBackgroundPrewarm &&
-    config.apiKey &&
+    (config.apiKey || (config.provider === 'cloudflare-ai' && env.AI)) &&
     firstUncachedDescriptor
   ) {
     const descriptorToWarm = firstUncachedDescriptor;

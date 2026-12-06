@@ -356,4 +356,64 @@ describe('Nuvio Protocol, Security, Expired URLs, Encrypted Config & Full Worker
     expect(dlRes.status).toBe(200);
     expect(seenVertexEndpoint).toContain('aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=');
   });
+
+  it('Built-in FREE Cloudflare Workers AI works with ZERO API key, and GitHub PAT auto-routes to models.github.ai', async () => {
+    const mockAiBinding = {
+      async run(_model: string, inputs: { messages: Array<{ role: string; content: string }> }) {
+        const systemPrompt = inputs.messages[0]?.content ?? '';
+        const userPrompt = inputs.messages[1]?.content ?? '';
+        if (userPrompt === 'Ping') return { response: '{"ok":true}' };
+        return { response: defaultMalayMockHandler({ systemPrompt, userPrompt }) };
+      },
+    };
+    const { env } = createTestEnv({
+      AI: mockAiBinding,
+      DEFAULT_AI_PROVIDER: 'cloudflare-ai',
+      DEFAULT_AI_MODEL: '@cf/meta/llama-3.1-8b-instruct',
+      AI_API_KEY: '',
+    });
+
+    // Manifest is immediately ready with zero API key required
+    const manifestRes = await handleRequest(new Request('https://sub.example.com/manifest.json'), env);
+    const manifest = (await manifestRes.json()) as { behaviorHints: { configurationRequired: boolean } };
+    expect(manifest.behaviorHints.configurationRequired).toBe(false);
+
+    // Test Connection succeeds with zero API key using env.AI
+    const testRes = await handleRequest(
+      new Request('https://sub.example.com/api/test-provider', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: 'cloudflare-ai', model: '@cf/meta/llama-3.1-8b-instruct' }),
+      }),
+      env,
+    );
+    expect(testRes.status).toBe(200);
+    expect(((await testRes.json()) as { ok: boolean }).ok).toBe(true);
+
+    // GitHub PAT with blank Custom Base URL auto-routes to models.github.ai/inference
+    let githubUrl = '';
+    const ghFetch: typeof fetch = async (input) => {
+      githubUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+    const ghTest = await handleRequest(
+      new Request('https://sub.example.com/api/test-provider', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: 'openai-compatible',
+          model: 'openai/gpt-4o-mini',
+          apiKey: 'github_pat_11FAKE_TEST_TOKEN_1234567890',
+        }),
+      }),
+      env,
+      undefined,
+      { fetchImpl: ghFetch },
+    );
+    expect(ghTest.status).toBe(200);
+    expect(githubUrl).toBe('https://models.github.ai/inference/chat/completions');
+  });
 });

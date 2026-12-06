@@ -12,7 +12,7 @@ export async function handleManifest(
 ): Promise<Response> {
   const url = new URL(request.url);
   const config = await loadConfigById(env, configId);
-  const hasApiKey = Boolean(config.apiKey);
+  const isReady = Boolean(config.apiKey || (config.provider === 'cloudflare-ai' && env.AI));
 
   const manifest: NuvioManifest = {
     id: 'my.nuvio.ai.subtitle.translator',
@@ -32,7 +32,7 @@ export async function handleManifest(
     catalogs: [],
     behaviorHints: {
       configurable: true,
-      configurationRequired: !hasApiKey,
+      configurationRequired: !isReady,
     },
   };
 

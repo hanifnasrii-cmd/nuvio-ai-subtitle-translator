@@ -37,7 +37,13 @@ export function getEncryptionSecret(env: Env): string {
 
 export function buildDefaultConfig(env: Env): AddonConfig {
   const provider: AIProviderKind =
-    env.DEFAULT_AI_PROVIDER === 'openai-compatible' ? 'openai-compatible' : 'gemini';
+    env.DEFAULT_AI_PROVIDER === 'cloudflare-ai' ||
+    env.DEFAULT_AI_PROVIDER === 'openai-compatible' ||
+    env.DEFAULT_AI_PROVIDER === 'gemini'
+      ? env.DEFAULT_AI_PROVIDER
+      : env.AI && !env.AI_API_KEY
+        ? 'cloudflare-ai'
+        : 'gemini';
   const quality: TranslationQuality =
     env.DEFAULT_QUALITY === 'fast' || env.DEFAULT_QUALITY === 'premium' ? env.DEFAULT_QUALITY : 'balanced';
 
@@ -48,15 +54,27 @@ export function buildDefaultConfig(env: Env): AddonConfig {
           apiKey: env.FALLBACK_AI_API_KEY,
           model:
             env.FALLBACK_AI_MODEL ||
-            (env.FALLBACK_AI_PROVIDER === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4o-mini'),
+            (env.FALLBACK_AI_PROVIDER === 'gemini'
+              ? 'gemini-2.5-flash'
+              : env.FALLBACK_AI_PROVIDER === 'cloudflare-ai'
+                ? '@cf/meta/llama-3.1-8b-instruct'
+                : 'gpt-4o-mini'),
           baseUrl: env.FALLBACK_AI_BASE_URL,
         }
       : undefined;
 
+  const defaultModel =
+    env.DEFAULT_AI_MODEL ||
+    (provider === 'cloudflare-ai'
+      ? '@cf/meta/llama-3.1-8b-instruct'
+      : provider === 'gemini'
+        ? 'gemini-2.5-flash'
+        : 'gpt-4o-mini');
+
   return {
     provider,
     apiKey: env.AI_API_KEY ?? '',
-    model: env.DEFAULT_AI_MODEL || (provider === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4o-mini'),
+    model: defaultModel,
     baseUrl: env.DEFAULT_AI_BASE_URL,
     fallbackProvider,
     targetLanguage: env.DEFAULT_TARGET_LANGUAGE || 'msa',
@@ -226,7 +244,11 @@ export async function handlePostConfig(request: Request, env: Env): Promise<Resp
   const base = await loadConfigById(env, existingId);
 
   const provider: AIProviderKind =
-    body.provider === 'openai-compatible' || body.provider === 'gemini' ? body.provider : base.provider;
+    body.provider === 'cloudflare-ai' ||
+    body.provider === 'openai-compatible' ||
+    body.provider === 'gemini'
+      ? body.provider
+      : base.provider;
 
   if (body.baseUrl && body.baseUrl.trim()) {
     const check = validateExternalUrl(body.baseUrl.trim(), { allowHttp: false });
@@ -240,7 +262,11 @@ export async function handlePostConfig(request: Request, env: Env): Promise<Resp
     fallbackProvider = undefined;
   } else if (body.fallbackProvider) {
     const fbKind: AIProviderKind =
-      body.fallbackProvider.kind === 'openai-compatible' ? 'openai-compatible' : 'gemini';
+      body.fallbackProvider.kind === 'cloudflare-ai'
+        ? 'cloudflare-ai'
+        : body.fallbackProvider.kind === 'openai-compatible'
+          ? 'openai-compatible'
+          : 'gemini';
     const fbKey = body.fallbackProvider.apiKey?.trim() || base.fallbackProvider?.apiKey || '';
     if (body.fallbackProvider.baseUrl?.trim()) {
       const check = validateExternalUrl(body.fallbackProvider.baseUrl.trim(), { allowHttp: false });
@@ -248,13 +274,17 @@ export async function handlePostConfig(request: Request, env: Env): Promise<Resp
         throw new BadRequestError(`Invalid fallback base URL: ${check.reason}`);
       }
     }
-    if (fbKey) {
+    if (fbKey || fbKind === 'cloudflare-ai') {
       fallbackProvider = {
         kind: fbKind,
         apiKey: fbKey,
         model:
           body.fallbackProvider.model?.trim() ||
-          (fbKind === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4o-mini'),
+          (fbKind === 'cloudflare-ai'
+            ? '@cf/meta/llama-3.1-8b-instruct'
+            : fbKind === 'gemini'
+              ? 'gemini-2.5-flash'
+              : 'gpt-4o-mini'),
         baseUrl: body.fallbackProvider.baseUrl?.trim() || undefined,
       };
     }
@@ -279,7 +309,7 @@ export async function handlePostConfig(request: Request, env: Env): Promise<Resp
     targetLanguage: body.targetLanguage?.trim() || base.targetLanguage || 'msa',
     quality,
     maxConcurrency: parsePositiveInt(body.maxConcurrency, base.maxConcurrency, 1, 8),
-    chunkSize: parsePositiveInt(body.chunkSize, base.chunkSize, 10, 80),
+    chunkSize: parsePositiveInt(body.chunkSize, base.chunkSize, 10, 100),
     contextWindow: parsePositiveInt(body.contextWindow, base.contextWindow, 0, 10),
     retryPolicy: {
       maxRetries: parsePositiveInt(body.retryPolicy?.maxRetries, base.retryPolicy.maxRetries, 0, 5),
@@ -351,7 +381,11 @@ export async function handleTestProvider(
 
   const stored = await loadConfigById(env, body.configId);
   const kind: AIProviderKind =
-    body.provider === 'openai-compatible' || body.provider === 'gemini' ? body.provider : stored.provider;
+    body.provider === 'cloudflare-ai' ||
+    body.provider === 'openai-compatible' ||
+    body.provider === 'gemini'
+      ? body.provider
+      : stored.provider;
   const apiKey = body.apiKey?.trim() || stored.apiKey;
   const model = body.model?.trim() || stored.model;
   const baseUrl = body.baseUrl?.trim() || stored.baseUrl;
@@ -363,14 +397,14 @@ export async function handleTestProvider(
     }
   }
 
-  if (!apiKey) {
+  if (kind !== 'cloudflare-ai' && !apiKey) {
     return jsonResponse(
       { ok: false, latencyMs: 0, message: 'No API key provided or saved for this provider.' },
       400,
     );
   }
 
-  const provider = createAIProvider({ kind, apiKey, model, baseUrl }, fetchImpl);
+  const provider = createAIProvider({ kind, apiKey, model, baseUrl }, fetchImpl, env.AI);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15_000);
   try {

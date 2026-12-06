@@ -5,11 +5,18 @@ import {
   type LLMCompletionResponse,
   ProviderError,
 } from './provider-interface.ts';
+import { CloudflareWorkersAIProvider } from './cloudflare-ai.ts';
 import { GeminiProvider } from './gemini.ts';
 import { OpenAICompatibleProvider } from './openai-compatible.ts';
 
-export function createAIProvider(config: ProviderConfig, fetchImpl?: typeof fetch): AIProvider {
+export function createAIProvider(
+  config: ProviderConfig,
+  fetchImpl?: typeof fetch,
+  aiBinding?: unknown,
+): AIProvider {
   switch (config.kind) {
+    case 'cloudflare-ai':
+      return new CloudflareWorkersAIProvider(config, aiBinding);
     case 'gemini':
       return new GeminiProvider(config, fetchImpl);
     case 'openai-compatible':
@@ -57,6 +64,7 @@ export class ResilientProviderRouter {
     config: AddonConfig,
     options?: {
       fetchImpl?: typeof fetch;
+      aiBinding?: unknown;
       onProviderEvent?: (event: { providerKey: string; ok: boolean }) => void;
     },
   ): ResilientProviderRouter {
@@ -68,11 +76,13 @@ export class ResilientProviderRouter {
         baseUrl: config.baseUrl,
       },
       options?.fetchImpl,
+      options?.aiBinding,
     );
 
     const fallback =
-      config.fallbackProvider && config.fallbackProvider.apiKey
-        ? createAIProvider(config.fallbackProvider, options?.fetchImpl)
+      config.fallbackProvider &&
+      (config.fallbackProvider.kind === 'cloudflare-ai' || config.fallbackProvider.apiKey)
+        ? createAIProvider(config.fallbackProvider, options?.fetchImpl, options?.aiBinding)
         : undefined;
 
     return new ResilientProviderRouter(primary, {

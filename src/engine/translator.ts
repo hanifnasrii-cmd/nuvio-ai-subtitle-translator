@@ -68,6 +68,7 @@ export interface TranslateSubtitleParams {
   usage: UsageMonitor;
   providerRouter?: ResilientProviderRouter;
   fetchImpl?: typeof fetch;
+  aiBinding?: unknown;
   signal?: AbortSignal;
 }
 
@@ -143,7 +144,7 @@ export async function translateSubtitle(params: TranslateSubtitleParams): Promis
     return existingInflight;
   }
 
-  if (!config.apiKey) {
+  if (config.provider !== 'cloudflare-ai' && !config.apiKey) {
     throw new Error('AI provider API key is not configured. Open /configure to add your API key.');
   }
 
@@ -178,6 +179,7 @@ async function runTranslationPipeline(
     params.providerRouter ??
     ResilientProviderRouter.fromConfig(config, {
       fetchImpl: params.fetchImpl,
+      aiBinding: params.aiBinding,
       onProviderEvent: ({ providerKey, ok }) => {
         if (!ok) {
           void usage.recordTranslationEvent({

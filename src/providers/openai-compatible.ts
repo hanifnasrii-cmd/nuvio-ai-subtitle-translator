@@ -38,7 +38,8 @@ export class OpenAICompatibleProvider implements AIProvider {
   constructor(config: ProviderConfig, fetchImpl?: typeof fetch) {
     this.apiKey = config.apiKey;
     this.model = config.model || 'gpt-4o-mini';
-    this.baseUrl = (config.baseUrl || DEFAULT_OPENAI_BASE_URL).replace(/\/+$/, '');
+    const inferredBase = inferBaseUrlFromKey(config.apiKey);
+    this.baseUrl = (config.baseUrl || inferredBase || DEFAULT_OPENAI_BASE_URL).replace(/\/+$/, '');
     this.customFetch = fetchImpl;
   }
 
@@ -163,4 +164,18 @@ export class OpenAICompatibleProvider implements AIProvider {
 
 export function estimateTokenCount(text: string): number {
   return Math.max(1, Math.ceil(text.length / 3.8));
+}
+
+function inferBaseUrlFromKey(apiKey: string): string | undefined {
+  const key = apiKey.trim();
+  if (key.startsWith('github_pat_') || key.startsWith('ghp_') || key.startsWith('gho_')) {
+    return 'https://models.github.ai/inference';
+  }
+  if (key.startsWith('gsk_')) {
+    return 'https://api.groq.com/openai/v1';
+  }
+  if (key.startsWith('sk-or-')) {
+    return 'https://openrouter.ai/api/v1';
+  }
+  return undefined;
 }
