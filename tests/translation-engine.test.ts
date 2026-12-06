@@ -394,10 +394,10 @@ describe('AI Translation Engine: context, Malaysian localization, caching, concu
     expect(chunkTranslationCalls).toBe(3);
   });
 
-  it('Progressive fast-start translates opening cues immediately and finishes remaining movie chunks in background', async () => {
+  it('Progressive fast-start translates opening cues immediately under tight budget and finishes remaining movie chunks in background', async () => {
     const { env } = createTestEnv({
       DEFAULT_CHUNK_SIZE: '30',
-      DEFAULT_MAX_CONCURRENCY: '3',
+      DEFAULT_MAX_CONCURRENCY: '1',
     });
     const cache = new CacheManager(env.SUBTITLE_CACHE!);
     const usage = new UsageMonitor(env.SUBTITLE_CACHE!);
@@ -413,7 +413,18 @@ describe('AI Translation Engine: context, Malaysian localization, caching, concu
 
     const parsed = parseSubtitle(srt);
     const hash = await shortHash(srt, 32);
-    const mockProvider = new MockMalayAIProvider();
+
+    // Chunk 0 completes fast (5ms), later chunks take 80ms so the 35ms budget flushes partial progress cleanly
+    let chunkCalls = 0;
+    const mockProvider = new MockMalayAIProvider({
+      handler: async (req) => {
+        if (req.userPrompt.includes('targetCuesToTranslate')) {
+          chunkCalls++;
+          await new Promise((r) => setTimeout(r, chunkCalls === 1 ? 5 : 80));
+        }
+        return defaultMalayMockHandler(req);
+      },
+    });
     const router = new ResilientProviderRouter(mockProvider, { retryPolicy: config.retryPolicy });
 
     const bgTasks: Array<Promise<unknown>> = [];
@@ -430,6 +441,7 @@ describe('AI Translation Engine: context, Malaysian localization, caching, concu
       providerRouter: router,
       progressive: {
         enabled: true,
+        timeBudgetMs: 35,
         onBackgroundTask: (p) => bgTasks.push(p),
       },
     });
@@ -455,6 +467,7 @@ describe('AI Translation Engine: context, Malaysian localization, caching, concu
       providerRouter: router,
       progressive: {
         enabled: true,
+        timeBudgetMs: 35,
         onBackgroundTask: (p) => bgTasks.push(p),
       },
     });

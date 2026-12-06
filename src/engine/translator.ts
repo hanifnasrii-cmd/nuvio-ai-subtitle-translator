@@ -77,6 +77,7 @@ export interface TranslateSubtitleParams {
    */
   progressive?: {
     enabled: boolean;
+    timeBudgetMs?: number;
     onBackgroundTask: (promise: Promise<unknown>) => void;
   };
 }
@@ -163,6 +164,7 @@ export async function translateSubtitle(params: TranslateSubtitleParams): Promis
       chunks,
       detectedHint,
       startedAt,
+      timeBudgetMs: params.progressive.timeBudgetMs,
       onBackgroundTask: params.progressive.onBackgroundTask,
     });
   }
@@ -195,21 +197,51 @@ async function runProgressiveFastStart(
     detectedHint: string;
     startedAt: number;
     onBackgroundTask: (promise: Promise<unknown>) => void;
+    /** Max milliseconds to wait for parallel chunks before returning partial progress so Nuvio never times out */
+    timeBudgetMs?: number;
   },
 ): Promise<TranslationResult> {
   const { parsed, config, cache, usage, cacheKey, chunks, detectedHint, startedAt } = params;
+  const timeBudgetMs = params.timeBudgetMs ?? 11_000;
 
-  const providerRouter =
-    params.providerRouter ??
-    ResilientProviderRouter.fromConfig(config, {
-      fetchImpl: params.fetchImpl,
-      aiBinding: params.aiBinding,
+  // Ensure the full parallel pipeline is running in the background (deduplicated per cacheKey)
+  let bgPromise = inflightByCacheKey.get(cacheKey);
+  if (!bgPromise) {
+    bgPromise = runTranslationPipeline({
+      ...params,
+      signal: undefined, // Never abort background completion if client closes early
+      cacheKey,
+      startedAt,
     });
+    inflightByCacheKey.set(cacheKey, bgPromise);
+    params.onBackgroundTask(
+      bgPromise
+        .catch(() => {
+          // Failure state already persisted in jobState by runTranslationPipeline
+        })
+        .finally(() => {
+          inflightByCacheKey.delete(cacheKey);
+        }),
+    );
+  }
 
-  // Collect all already-completed chunk checkpoints (if background job is already midway)
+  // Wait up to timeBudgetMs for full 100% movie/episode completion on the very first click
+  const TIMEOUT_SENTINEL = Symbol('budget-elapsed');
+  const raceResult = await Promise.race([
+    bgPromise,
+    new Promise<typeof TIMEOUT_SENTINEL>((resolve) =>
+      setTimeout(() => resolve(TIMEOUT_SENTINEL), timeBudgetMs),
+    ),
+  ]);
+
+  if (raceResult !== TIMEOUT_SENTINEL) {
+    return raceResult;
+  }
+
+  // Time budget reached on a very large movie: collect EVERY chunk completed so far
+  // so Nuvio immediately displays Bahasa Melayu without timing out while background finishes the rest.
   const translatedByCue = new Map<number, string>();
   let completedChunksCount = 0;
-
   const checkpoints = await Promise.all(
     chunks.map((c) => cache.getChunkCheckpoint(cacheKey, c.chunkIndex)),
   );
@@ -223,91 +255,36 @@ async function runProgressiveFastStart(
     }
   }
 
-  // If chunk 0 isn't translated yet, translate chunk 0 immediately (~2-4s) so subtitles appear right away!
-  let promptTokens = 0;
-  let completionTokens = 0;
-  let providerUsed = config.provider;
-  let modelUsed = config.model;
-
-  if (!checkpoints[0] || Object.keys(checkpoints[0]).length !== chunks[0]!.targetCues.length) {
-    const quickProfile: ContextProfile =
-      (await cache.getContextProfile(params.mediaId)) ?? {
-        mediaId: params.mediaId,
-        detectedSourceLanguage: detectedHint,
-        detectedSourceLanguageName: detectSourceLanguageHeuristic(parsed.cues).name,
-        genreTone: 'Natural cinematic dialogue',
-        summary: 'Progressive subtitle localization starting from opening scene.',
-        characters: [],
-        glossary: {},
-        createdAt: new Date().toISOString(),
-      };
-
-    const systemPrompt = buildLocalizationSystemPrompt(config.targetLanguage, parsed.format, quickProfile);
-    const chunk0 = chunks[0]!;
-    const userPrompt = buildChunkTranslationUserPrompt({
-      previousContext: chunk0.previousContext,
-      targetCues: chunk0.targetCues,
-      followingContext: chunk0.followingContext,
-    });
-
-    const response = await providerRouter.complete({
-      systemPrompt,
-      userPrompt,
-      temperature: 0.25,
-      maxOutputTokens: Math.min(12000, Math.max(2000, chunk0.targetCues.length * 120)),
-      jsonMode: true,
-      signal: params.signal,
-    });
-
-    providerUsed = response.provider;
-    modelUsed = response.model;
-    promptTokens += response.promptTokens;
-    completionTokens += response.completionTokens;
-
-    const parsedJson = extractJsonPayload<ChunkTranslationPayload>(response.text);
-    const chunk0Checkpoint: Record<string, string> = {};
-    for (const entry of parsedJson.translations ?? []) {
-      const id = Number(entry.id);
-      if (Number.isInteger(id) && typeof entry.text === 'string' && entry.text.trim().length > 0) {
-        translatedByCue.set(id, entry.text);
-        chunk0Checkpoint[String(id)] = entry.text;
+  // If zero chunks finished within budget yet, wait briefly for chunk 0 to finish or fail cleanly
+  if (completedChunksCount === 0) {
+    const extraWait = await Promise.race([
+      bgPromise,
+      new Promise<typeof TIMEOUT_SENTINEL>((resolve) => setTimeout(() => resolve(TIMEOUT_SENTINEL), 8_000)),
+    ]);
+    if (extraWait !== TIMEOUT_SENTINEL) {
+      return extraWait;
+    }
+    const recheck = await Promise.all(
+      chunks.map((c) => cache.getChunkCheckpoint(cacheKey, c.chunkIndex)),
+    );
+    for (let i = 0; i < chunks.length; i++) {
+      const ckpt = recheck[i];
+      if (ckpt && Object.keys(ckpt).length === chunks[i]!.targetCues.length) {
+        completedChunksCount++;
+        for (const [k, v] of Object.entries(ckpt)) {
+          translatedByCue.set(Number(k), v);
+        }
       }
     }
-
-    if (Object.keys(chunk0Checkpoint).length === chunk0.targetCues.length) {
-      await cache.putChunkCheckpoint(cacheKey, 0, chunk0Checkpoint);
-      completedChunksCount++;
-    }
   }
 
-  // Trigger full background completion for ALL remaining chunks until the end of the movie
-  if (!inflightByCacheKey.has(cacheKey)) {
-    const bgPromise = runTranslationPipeline({
-      ...params,
-      signal: undefined, // Never cancel background continuation when initial HTTP response finishes
-      cacheKey,
-      startedAt,
-    }).catch(() => {
-      // Errors recorded inside job state by runTranslationPipeline
-    });
-    inflightByCacheKey.set(cacheKey, bgPromise as Promise<TranslationResult>);
-    params.onBackgroundTask(
-      bgPromise.finally(() => {
-        inflightByCacheKey.delete(cacheKey);
-      }),
-    );
-  }
-
-  // Assemble immediately playable subtitle: translated Malay cues so far + original fallback for pending tail
   const mergedCues: SubtitleCue[] = parsed.cues.map((srcCue) => ({
     ...srcCue,
     text: translatedByCue.get(srcCue.index) ?? srcCue.text,
   }));
 
   const serialized = serializeSubtitle(parsed, mergedCues);
-  const isComplete = completedChunksCount >= chunks.length;
-  const status = isComplete ? 'new-translation' : 'partially-completed';
-  const estimatedCostUsd = estimateCostUsd(modelUsed, promptTokens, completionTokens);
+  const status = completedChunksCount >= chunks.length ? 'new-translation' : 'partially-completed';
 
   await cache.putJobState({
     jobId: params.jobId,
@@ -316,18 +293,15 @@ async function runProgressiveFastStart(
     completedChunks: completedChunksCount,
     cacheKey,
     detectedSourceLanguage: detectedHint,
-    providerUsed,
-    modelUsed,
+    providerUsed: config.provider,
+    modelUsed: config.model,
     reviewedChunks: 0,
     updatedAt: Date.now(),
   });
 
   await usage.recordTranslationEvent({
     status,
-    promptTokens,
-    completionTokens,
-    estimatedCostUsd,
-    providerKey: `${providerUsed}:${modelUsed}`,
+    providerKey: `${config.provider}:${config.model}`,
   });
 
   return {
@@ -339,11 +313,11 @@ async function runProgressiveFastStart(
     cueCount: mergedCues.length,
     chunksProcessed: completedChunksCount,
     chunksReviewed: 0,
-    providerUsed,
-    modelUsed,
-    promptTokens,
-    completionTokens,
-    estimatedCostUsd,
+    providerUsed: config.provider,
+    modelUsed: config.model,
+    promptTokens: 0,
+    completionTokens: 0,
+    estimatedCostUsd: 0,
     durationMs: Date.now() - startedAt,
   };
 }

@@ -35,10 +35,15 @@ function formatTrackLabel(params: {
   provider: string;
   sourceLang: string;
   cached: boolean;
+  progressText?: string;
   releaseLabel?: string;
 }): string {
   const srcTag = params.sourceLang.toUpperCase();
-  const statusTag = params.cached ? 'Ready' : 'AI';
+  const statusTag = params.cached
+    ? '100% Ready'
+    : params.progressText
+      ? `Translating ${params.progressText}`
+      : 'AI';
   const cleanRelease = params.releaseLabel
     ?.replace(/indonesia(n)?/gi, '')
     .replace(/\s+/g, ' ')
@@ -155,6 +160,14 @@ export async function handleSubtitlesRequest(params: SubtitlesRouteParams): Prom
           getEncryptionSecret(env),
         );
 
+    const progressText =
+      !isCached &&
+      existingState &&
+      existingState.totalChunks > 0 &&
+      (existingState.status === 'in-progress' || existingState.status === 'partially-completed')
+        ? `${existingState.completedChunks}/${existingState.totalChunks}`
+        : undefined;
+
     const ext = candidate.format;
     subtitles.push({
       id: `nuvio-ai-ms-${jobId.slice(0, 12)}`,
@@ -164,6 +177,7 @@ export async function handleSubtitlesRequest(params: SubtitlesRouteParams): Prom
         provider: candidate.provider,
         sourceLang: candidate.sourceLang,
         cached: isCached,
+        progressText,
         releaseLabel: candidate.label,
       }),
     });
